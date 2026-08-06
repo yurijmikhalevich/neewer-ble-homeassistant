@@ -26,21 +26,29 @@ custom_components/neewer_ble/
 
 ### BLE Protocol
 
-Two command prefix variants:
-- **Standard**: `[0x78, 0x87, ...]` - older devices
-- **Infinity**: `[0x78, 0x8A, ...]` - newer devices (MS150B, GL1, CB series)
+Two command variants:
+- **Standard**: direct commands such as `[0x78, 0x87, ...]`
+- **Infinity**: MAC-wrapped commands used by newer devices such as the MS150B, GL1C, and CB series
+
+Some standard CCT-only lights, including the GL1 and GL1 Pro, require separate `0x82` brightness and `0x83` color-temperature commands.
 
 Command types defined in `const.py`: CCT (brightness + color temp), HSI (RGB via hue/saturation/intensity), power control.
 
 ### Model Detection
 
-Device capabilities (RGB support, color temp range, protocol) are determined by matching the BLE device name against `SUPPORTED_MODELS` in `const.py`. Unknown devices default to bi-color CCT-only mode.
+Device capabilities (RGB support, color temp range, protocol) are determined by matching the BLE device name against `SUPPORTED_MODELS` in `const.py`. Unknown devices default to the generic standard non-RGB profile.
 
 ## Development
 
 No build system - this is a Python-based Home Assistant custom component.
 
 ### Testing Locally
+
+Run the unit tests:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 1. Copy `custom_components/neewer_ble/` to your Home Assistant `config/custom_components/` directory
 2. Restart Home Assistant
@@ -50,7 +58,13 @@ No build system - this is a Python-based Home Assistant custom component.
 
 Add entries to `SUPPORTED_MODELS` dict in `const.py`:
 ```python
-"model_code": {"name": "ModelName", "rgb": bool, "cct_range": (min_k, max_k), "infinity": bool}
+"model_code": {
+    "name": "ModelName",
+    "rgb": bool,
+    "cct_range": (min_k, max_k),
+    "cct_only": bool,
+    "light_type": int,
+}
 ```
 
 The `model_code` should match what appears in the device's BLE advertised name.
