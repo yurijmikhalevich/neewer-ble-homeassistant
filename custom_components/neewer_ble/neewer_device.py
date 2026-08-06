@@ -49,7 +49,8 @@ class NeewerLightDevice:
         """Initialize the Neewer light device."""
         self._ble_device = ble_device
         self._client: BleakClient | None = None
-        self._lock = asyncio.Lock()
+        self._connection_lock = asyncio.Lock()
+        self._command_lock = asyncio.Lock()
 
         # Device info
         self._address = ble_device.address
@@ -60,14 +61,14 @@ class NeewerLightDevice:
         # On macOS, bleak returns UUIDs, not real MAC addresses
         self._hw_mac_address: str | None = None
 
-        # Default values (configurable via options)
-        self._default_brightness = default_brightness
-        self._default_color_temp = default_color_temp
+        # Defaults used for turn-on commands without explicit values
+        self._default_brightness = max(0, min(100, default_brightness))
+        self._default_color_temp = self._kelvin_to_internal(default_color_temp)
 
         # State - initialize to defaults
         self._is_on = False
-        self._brightness = default_brightness
-        self._color_temp = self._kelvin_to_internal(default_color_temp)
+        self._brightness = self._default_brightness
+        self._color_temp = self._default_color_temp
         self._hue = 0
         self._saturation = 100
         self._connected = False
@@ -154,6 +155,16 @@ class NeewerLightDevice:
         min_k, max_k = self.color_temp_range
         # Convert internal 0-100 scale to Kelvin
         return int(min_k + (self._color_temp / 100) * (max_k - min_k))
+
+    @property
+    def hue(self) -> int:
+        """Return hue (0-360)."""
+        return self._hue
+
+    @property
+    def saturation(self) -> int:
+        """Return saturation (0-100)."""
+        return self._saturation
 
     @property
     def is_connected(self) -> bool:
@@ -256,7 +267,7 @@ class NeewerLightDevice:
         if self.is_connected:
             return True
 
-        async with self._lock:
+        async with self._connection_lock:
             try:
                 _LOGGER.debug("Connecting to %s", self._address)
 
@@ -296,38 +307,38 @@ class NeewerLightDevice:
                 self._client = None
                 self._connected = False
 
-    async def _send_command(self, command: list[int], keep_connected: bool = False) -> bool:
-        """Send a command to the device.
+    async def _send_command(self, command: list[int]) -> bool:
+        """Send one command to the device."""
+        return await self._send_commands([command])
 
-        Args:
-            command: The command bytes to send
-            keep_connected: If True, don't disconnect after sending (for multi-command sequences)
-        """
-        if not await self.connect():
-            return False
+    async def _send_commands(self, commands: list[list[int]]) -> bool:
+        """Send an atomic sequence of commands to the device."""
+        async with self._command_lock:
+            if not await self.connect():
+                return False
 
-        success = False
-        try:
-            _LOGGER.info(
-                "Sending to %s: %s (decimal: %s)",
-                self._name,
-                [hex(b) for b in command],
-                command,
-            )
-            await self._client.write_gatt_char(
-                NEEWER_WRITE_CHARACTERISTIC_UUID,
-                bytes(command),
-                response=False,
-            )
-            success = True
-            return True
-        except BleakError as err:
-            _LOGGER.error("Failed to send command: %s", err)
-            self._connected = False
-            return False
-        finally:
-            # Always disconnect on error, or if not keeping connected
-            if not success or not keep_connected:
+            try:
+                for index, command in enumerate(commands):
+                    _LOGGER.info(
+                        "Sending to %s: %s (decimal: %s)",
+                        self._name,
+                        [hex(byte) for byte in command],
+                        command,
+                    )
+                    await self._client.write_gatt_char(
+                        NEEWER_WRITE_CHARACTERISTIC_UUID,
+                        bytes(command),
+                        response=False,
+                    )
+                    if index < len(commands) - 1:
+                        await asyncio.sleep(0.05)
+
+                return True
+            except Exception as err:
+                _LOGGER.error("Failed to send command to %s: %s", self._name, err)
+                self._connected = False
+                return False
+            finally:
                 await self.disconnect()
 
     def _build_cct_command(self, brightness: int, color_temp: int) -> list[int]:
@@ -431,44 +442,47 @@ class NeewerLightDevice:
         saturation: int | None = None,
     ) -> bool:
         """Turn on the light with optional parameters."""
-        self._is_on = True
-
-        if brightness is not None:
-            self._brightness = max(0, min(100, brightness))
-
-        if color_temp_kelvin is not None:
-            self._color_temp = self._kelvin_to_internal(color_temp_kelvin)
+        new_brightness = (
+            max(0, min(100, brightness))
+            if brightness is not None
+            else self._default_brightness
+        )
+        new_color_temp = (
+            self._kelvin_to_internal(color_temp_kelvin)
+            if color_temp_kelvin is not None
+            else self._default_color_temp
+        )
 
         # For RGB lights with hue/saturation
         if self.supports_rgb and hue is not None:
-            self._hue = max(0, min(360, hue))
-            if saturation is not None:
-                self._saturation = max(0, min(100, saturation))
-
-            cmd = self._build_hsi_command(self._hue, self._saturation, self._brightness)
-            return await self._send_command(cmd)
-
-        # CCT mode - per NeewerLite-Python:
-        # - cct_only lights (old bi-color) use separate 0x82/0x83 commands
-        # - other lights use combined CCT command (format depends on light_type)
-        if self.is_cct_only:
-            # Old CCT-only lights need separate brightness and temp commands
-            try:
-                bri_cmd = self._build_brightness_only_command(self._brightness)
-                if not await self._send_command(bri_cmd, keep_connected=True):
-                    return False
-                await asyncio.sleep(0.05)  # Small delay between commands
-
-                temp_cmd = self._build_temp_only_command(self._color_temp)
-                return await self._send_command(temp_cmd)
-            except Exception as err:
-                _LOGGER.error("Error in multi-command sequence: %s", err)
-                await self.disconnect()  # Ensure cleanup
-                return False
+            new_hue = max(0, min(360, hue))
+            new_saturation = (
+                max(0, min(100, saturation))
+                if saturation is not None
+                else self._saturation
+            )
+            command = self._build_hsi_command(
+                new_hue, new_saturation, new_brightness
+            )
+            success = await self._send_command(command)
+            if success:
+                self._hue = new_hue
+                self._saturation = new_saturation
+        elif self.is_cct_only:
+            commands = [
+                self._build_brightness_only_command(new_brightness),
+                self._build_temp_only_command(new_color_temp),
+            ]
+            success = await self._send_commands(commands)
         else:
-            # Standard/Infinity lights use combined CCT command
-            cmd = self._build_cct_command(self._brightness, self._color_temp)
-            return await self._send_command(cmd)
+            command = self._build_cct_command(new_brightness, new_color_temp)
+            success = await self._send_command(command)
+
+        if success:
+            self._is_on = True
+            self._brightness = new_brightness
+            self._color_temp = new_color_temp
+        return success
 
     async def turn_off(self) -> bool:
         """Turn off the light by setting brightness to 0.
@@ -476,8 +490,6 @@ class NeewerLightDevice:
         Using brightness=0 instead of power off command because the power
         command puts some lights into deep sleep with Bluetooth disabled.
         """
-        self._is_on = False
-
         if self.is_cct_only:
             # Old CCT-only lights use separate brightness command
             cmd = self._build_brightness_only_command(0)
@@ -485,35 +497,45 @@ class NeewerLightDevice:
             # Standard/Infinity lights use CCT command with brightness=0
             cmd = self._build_cct_command(0, self._color_temp)
 
-        return await self._send_command(cmd)
+        success = await self._send_command(cmd)
+        if success:
+            self._is_on = False
+        return success
 
     async def set_brightness(self, brightness: int) -> bool:
         """Set brightness (0-100)."""
-        self._brightness = max(0, min(100, brightness))
-        self._is_on = brightness > 0
+        new_brightness = max(0, min(100, brightness))
 
         if self.is_cct_only:
             # Old CCT-only lights use separate brightness command
-            cmd = self._build_brightness_only_command(self._brightness)
-            return await self._send_command(cmd)
+            cmd = self._build_brightness_only_command(new_brightness)
         else:
             # Standard/Infinity lights use combined CCT command
-            cmd = self._build_cct_command(self._brightness, self._color_temp)
-            return await self._send_command(cmd)
+            cmd = self._build_cct_command(new_brightness, self._color_temp)
+
+        success = await self._send_command(cmd)
+        if success:
+            self._brightness = new_brightness
+            self._is_on = new_brightness > 0
+        return success
 
     async def set_color_temp(self, kelvin: int) -> bool:
         """Set color temperature in Kelvin."""
-        self._color_temp = self._kelvin_to_internal(kelvin)
+        new_color_temp = self._kelvin_to_internal(kelvin)
 
         if self._is_on:
             if self.is_cct_only:
                 # Old CCT-only lights use separate temp command
-                cmd = self._build_temp_only_command(self._color_temp)
-                return await self._send_command(cmd)
+                cmd = self._build_temp_only_command(new_color_temp)
             else:
                 # Standard/Infinity lights use combined CCT command
-                cmd = self._build_cct_command(self._brightness, self._color_temp)
-                return await self._send_command(cmd)
+                cmd = self._build_cct_command(self._brightness, new_color_temp)
+
+            success = await self._send_command(cmd)
+            if not success:
+                return False
+
+        self._color_temp = new_color_temp
         return True
 
     async def set_rgb(self, hue: int, saturation: int, brightness: int | None = None) -> bool:
@@ -522,19 +544,27 @@ class NeewerLightDevice:
             _LOGGER.warning("Device %s does not support RGB", self._name)
             return False
 
-        self._hue = max(0, min(360, hue))
-        self._saturation = max(0, min(100, saturation))
-        if brightness is not None:
-            self._brightness = max(0, min(100, brightness))
+        new_hue = max(0, min(360, hue))
+        new_saturation = max(0, min(100, saturation))
+        new_brightness = (
+            max(0, min(100, brightness))
+            if brightness is not None
+            else self._brightness
+        )
 
-        self._is_on = True
-        cmd = self._build_hsi_command(self._hue, self._saturation, self._brightness)
-        return await self._send_command(cmd)
+        cmd = self._build_hsi_command(new_hue, new_saturation, new_brightness)
+        success = await self._send_command(cmd)
+        if success:
+            self._hue = new_hue
+            self._saturation = new_saturation
+            self._brightness = new_brightness
+            self._is_on = True
+        return success
 
     def set_defaults(self, brightness: int, color_temp_kelvin: int) -> None:
         """Update default values (called when options change)."""
-        self._default_brightness = brightness
-        self._default_color_temp = color_temp_kelvin
+        self._default_brightness = max(0, min(100, brightness))
+        self._default_color_temp = self._kelvin_to_internal(color_temp_kelvin)
         _LOGGER.debug(
             "Updated defaults for %s: brightness=%d, color_temp=%dK",
             self._name,

@@ -1,0 +1,143 @@
+"""Tests for Neewer BLE device state handling."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import AsyncMock
+
+
+ROOT = Path(__file__).parents[1]
+PACKAGE_NAME = "neewer_ble_test_package"
+
+PACKAGE = types.ModuleType(PACKAGE_NAME)
+PACKAGE.__path__ = [str(ROOT / "custom_components" / "neewer_ble")]
+sys.modules[PACKAGE_NAME] = PACKAGE
+
+BLEAK = types.ModuleType("bleak")
+BLEAK.BleakClient = object
+BLEAK_BACKENDS = types.ModuleType("bleak.backends")
+BLEAK_DEVICE = types.ModuleType("bleak.backends.device")
+BLEAK_DEVICE.BLEDevice = object
+BLEAK_EXC = types.ModuleType("bleak.exc")
+BLEAK_EXC.BleakError = Exception
+sys.modules["bleak"] = BLEAK
+sys.modules["bleak.backends"] = BLEAK_BACKENDS
+sys.modules["bleak.backends.device"] = BLEAK_DEVICE
+sys.modules["bleak.exc"] = BLEAK_EXC
+
+RETRY_CONNECTOR = types.ModuleType("bleak_retry_connector")
+RETRY_CONNECTOR.establish_connection = AsyncMock()
+RETRY_CONNECTOR.BleakClientWithServiceCache = object
+sys.modules["bleak_retry_connector"] = RETRY_CONNECTOR
+
+
+def load_module(name: str, path: Path):
+    """Load a module from the integration without importing Home Assistant."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+load_module(
+    f"{PACKAGE_NAME}.const",
+    ROOT / "custom_components" / "neewer_ble" / "const.py",
+)
+DEVICE_MODULE = load_module(
+    f"{PACKAGE_NAME}.neewer_device",
+    ROOT / "custom_components" / "neewer_ble" / "neewer_device.py",
+)
+NeewerLightDevice = DEVICE_MODULE.NeewerLightDevice
+
+
+def make_device(*, cct_only: bool = False):
+    """Create a device instance without a BLE backend."""
+    device = object.__new__(NeewerLightDevice)
+    device._model_info = {
+        "name": "Test",
+        "rgb": False,
+        "cct_range": (3200, 5600),
+        "cct_only": cct_only,
+        "light_type": 0,
+    }
+    device._name = "Test Light"
+    device._is_on = False
+    device._brightness = 50
+    device._color_temp = 0
+    device._hue = 0
+    device._saturation = 100
+    device._default_brightness = 50
+    device._default_color_temp = 0
+    return device
+
+
+class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
+    """Test state updates around BLE command results."""
+
+    async def test_failed_turn_on_preserves_state(self) -> None:
+        """A failed BLE write must not publish the requested state."""
+        device = make_device()
+        device._send_command = AsyncMock(return_value=False)
+
+        success = await device.turn_on(brightness=80, color_temp_kelvin=5600)
+
+        self.assertFalse(success)
+        self.assertFalse(device.is_on)
+        self.assertEqual(50, device.brightness)
+        self.assertEqual(3200, device.color_temp_kelvin)
+
+    async def test_successful_turn_on_commits_state(self) -> None:
+        """A successful BLE write should publish the requested state."""
+        device = make_device()
+        device._send_command = AsyncMock(return_value=True)
+
+        success = await device.turn_on(brightness=80, color_temp_kelvin=5600)
+
+        self.assertTrue(success)
+        self.assertTrue(device.is_on)
+        self.assertEqual(80, device.brightness)
+        self.assertEqual(5600, device.color_temp_kelvin)
+
+    async def test_failed_turn_off_preserves_state(self) -> None:
+        """A failed off command must not report the light as off."""
+        device = make_device()
+        device._is_on = True
+        device._send_command = AsyncMock(return_value=False)
+
+        success = await device.turn_off()
+
+        self.assertFalse(success)
+        self.assertTrue(device.is_on)
+
+    async def test_cct_only_turn_on_is_one_command_sequence(self) -> None:
+        """CCT-only brightness and temperature writes should be atomic."""
+        device = make_device(cct_only=True)
+        device._send_commands = AsyncMock(return_value=True)
+
+        success = await device.turn_on(brightness=60, color_temp_kelvin=4400)
+
+        self.assertTrue(success)
+        device._send_commands.assert_awaited_once()
+        commands = device._send_commands.await_args.args[0]
+        self.assertEqual(2, len(commands))
+
+    async def test_updated_defaults_are_used_for_next_command(self) -> None:
+        """Option changes should replace the remembered default state."""
+        device = make_device()
+        device._send_command = AsyncMock(return_value=True)
+
+        device.set_defaults(75, 4400)
+        await device.turn_on()
+
+        self.assertEqual(75, device.brightness)
+        self.assertEqual(4400, device.color_temp_kelvin)
+
+
+if __name__ == "__main__":
+    unittest.main()

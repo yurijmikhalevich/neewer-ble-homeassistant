@@ -15,6 +15,7 @@ from homeassistant.components.light import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -101,17 +102,8 @@ class NeewerBLELight(LightEntity):
     def hs_color(self) -> tuple[float, float] | None:
         """Return the hue and saturation color value."""
         if self._device.supports_rgb:
-            return (self._device._hue, self._device._saturation)
+            return (self._device.hue, self._device.saturation)
         return None
-
-    @property
-    def available(self) -> bool:
-        """Return True if entity is available.
-
-        Always returns True since BLE connections are on-demand.
-        Polling helps sync state but doesn't determine availability.
-        """
-        return True
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the light."""
@@ -125,25 +117,32 @@ class NeewerBLELight(LightEntity):
         if hs_color is not None and self._device.supports_rgb:
             # RGB mode
             hue, saturation = hs_color
-            await self._device.set_rgb(
+            success = await self._device.set_rgb(
                 hue=int(hue),
                 saturation=int(saturation),
                 brightness=brightness_pct,
             )
-            self._attr_color_mode = ColorMode.HS
+            color_mode = ColorMode.HS
         else:
             # CCT mode
-            await self._device.turn_on(
+            success = await self._device.turn_on(
                 brightness=brightness_pct,
                 color_temp_kelvin=color_temp_kelvin,
             )
-            self._attr_color_mode = ColorMode.COLOR_TEMP
-        
+            color_mode = ColorMode.COLOR_TEMP
+
+        if not success:
+            self.async_write_ha_state()
+            raise HomeAssistantError(f"Failed to send command to {self._device.name}")
+
+        self._attr_color_mode = color_mode
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the light."""
-        await self._device.turn_off()
+        if not await self._device.turn_off():
+            self.async_write_ha_state()
+            raise HomeAssistantError(f"Failed to send command to {self._device.name}")
         self.async_write_ha_state()
 
     async def async_will_remove_from_hass(self) -> None:
