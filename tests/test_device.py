@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 
 ROOT = Path(__file__).parents[1]
@@ -76,8 +76,12 @@ def make_device(*, cct_only: bool = False):
     device._has_remembered_state = False
     device._default_brightness = 50
     device._default_color_temp = 3200
+    device._client = None
+    device._connected = False
+    device._connection_lock = asyncio.Lock()
     device._command_lock = asyncio.Lock()
     device._command_generation = 0
+    device._idle_disconnect_task = None
     return device
 
 
@@ -222,7 +226,7 @@ class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
         client = types.SimpleNamespace(write_gatt_char=write_gatt_char)
         device._client = client
         device.connect = AsyncMock(return_value=True)
-        device.disconnect = AsyncMock()
+        device._schedule_idle_disconnect = Mock()
 
         active = asyncio.create_task(device._send_command([1]))
         await first_write_started.wait()
@@ -237,6 +241,51 @@ class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([True, True, True], results)
         self.assertEqual([bytes([1]), bytes([3])], writes)
+
+
+class ConnectionLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    """Test idle connection cleanup around BLE commands."""
+
+    async def test_successful_write_does_not_wait_for_disconnect(self) -> None:
+        """A successful write should schedule cleanup and return immediately."""
+        device = make_device()
+        client = types.SimpleNamespace(write_gatt_char=AsyncMock())
+        device._client = client
+        device.connect = AsyncMock(return_value=True)
+        device._schedule_idle_disconnect = Mock()
+        device._disconnect_client = AsyncMock()
+
+        success = await device._send_command([1])
+
+        self.assertTrue(success)
+        device._schedule_idle_disconnect.assert_called_once_with(1)
+        device._disconnect_client.assert_not_awaited()
+
+    async def test_only_latest_generation_may_disconnect(self) -> None:
+        """An expired timer from an older command must not disconnect."""
+        device = make_device()
+        device._command_generation = 2
+        device._disconnect_client = AsyncMock()
+
+        with patch.object(DEVICE_MODULE, "IDLE_DISCONNECT_SECONDS", 0):
+            await device._disconnect_after_idle(1)
+            device._disconnect_client.assert_not_awaited()
+
+            await device._disconnect_after_idle(2)
+            device._disconnect_client.assert_awaited_once()
+
+    async def test_explicit_disconnect_cancels_idle_cleanup(self) -> None:
+        """Integration unload should cancel the timer and disconnect now."""
+        device = make_device()
+        idle_task = asyncio.create_task(asyncio.Event().wait())
+        device._idle_disconnect_task = idle_task
+        device._disconnect_client = AsyncMock()
+
+        await device.disconnect()
+
+        self.assertTrue(idle_task.cancelling())
+        self.assertIsNone(device._idle_disconnect_task)
+        device._disconnect_client.assert_awaited_once()
 
 
 if __name__ == "__main__":

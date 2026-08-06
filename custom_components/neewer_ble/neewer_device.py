@@ -35,6 +35,9 @@ STD_CCT_CMD = 0x87     # 135 - CCT mode (brightness, temp, GM)
 INF_CCT_CMD = 0x90     # 144 - CCT mode
 INF_HSI_CMD = 0x8F     # 143 - HSI mode (NOT 0x91!)
 
+# Keep the connection around briefly so bursts of UI commands can reuse it.
+IDLE_DISCONNECT_SECONDS = 3.0
+
 
 class NeewerLightDevice:
     """Represents a Neewer BLE light device."""
@@ -52,6 +55,7 @@ class NeewerLightDevice:
         self._connection_lock = asyncio.Lock()
         self._command_lock = asyncio.Lock()
         self._command_generation = 0
+        self._idle_disconnect_task: asyncio.Task[None] | None = None
 
         # Device info
         self._address = ble_device.address
@@ -293,8 +297,8 @@ class NeewerLightDevice:
                 self._connected = False
                 return False
 
-    async def disconnect(self) -> None:
-        """Disconnect from the device."""
+    async def _disconnect_client(self) -> None:
+        """Disconnect the active client without managing command locking."""
         if self._client:
             try:
                 # Add timeout to prevent hanging on disconnect
@@ -306,6 +310,41 @@ class NeewerLightDevice:
             finally:
                 self._client = None
                 self._connected = False
+
+    def _cancel_idle_disconnect(self) -> None:
+        """Cancel pending idle cleanup before reusing the connection."""
+        task = self._idle_disconnect_task
+        self._idle_disconnect_task = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _disconnect_after_idle(self, generation: int) -> None:
+        """Disconnect once the latest command has been idle long enough."""
+        current_task = asyncio.current_task()
+        try:
+            await asyncio.sleep(IDLE_DISCONNECT_SECONDS)
+            async with self._command_lock:
+                if generation == self._command_generation:
+                    await self._disconnect_client()
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._idle_disconnect_task is current_task:
+                self._idle_disconnect_task = None
+
+    def _schedule_idle_disconnect(self, generation: int) -> None:
+        """Restart idle cleanup after a successful command sequence."""
+        self._cancel_idle_disconnect()
+        self._idle_disconnect_task = asyncio.create_task(
+            self._disconnect_after_idle(generation),
+            name=f"neewer-idle-disconnect-{self._name}",
+        )
+
+    async def disconnect(self) -> None:
+        """Cancel idle cleanup and disconnect safely between commands."""
+        self._cancel_idle_disconnect()
+        async with self._command_lock:
+            await self._disconnect_client()
 
     async def _send_command(self, command: list[int]) -> bool:
         """Send one command to the device."""
@@ -323,6 +362,8 @@ class NeewerLightDevice:
                     self._name,
                 )
                 return True
+
+            self._cancel_idle_disconnect()
 
             if not await self.connect():
                 return False
@@ -343,13 +384,16 @@ class NeewerLightDevice:
                     if index < len(commands) - 1:
                         await asyncio.sleep(0.05)
 
+                self._schedule_idle_disconnect(generation)
                 return True
+            except asyncio.CancelledError:
+                await self._disconnect_client()
+                raise
             except Exception as err:
                 _LOGGER.error("Failed to send command to %s: %s", self._name, err)
                 self._connected = False
+                await self._disconnect_client()
                 return False
-            finally:
-                await self.disconnect()
 
     def _build_cct_command(self, brightness: int, color_temp_kelvin: int) -> list[int]:
         """Build a CCT (brightness + color temperature) command.
