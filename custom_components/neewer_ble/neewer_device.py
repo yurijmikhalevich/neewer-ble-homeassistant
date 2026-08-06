@@ -72,6 +72,7 @@ class NeewerLightDevice:
         self._color_temp = self._default_color_temp
         self._hue = 0
         self._saturation = 100
+        self._has_remembered_state = False
         self._connected = False
 
     def _detect_model(self) -> dict:
@@ -446,15 +447,16 @@ class NeewerLightDevice:
         saturation: int | None = None,
     ) -> bool:
         """Turn on the light with optional parameters."""
+        use_remembered_state = self._is_on or self._has_remembered_state
         new_brightness = (
             max(0, min(100, brightness))
             if brightness is not None
-            else self._brightness if self._is_on else self._default_brightness
+            else self._brightness if use_remembered_state else self._default_brightness
         )
         new_color_temp = (
             self._normalize_color_temp(color_temp_kelvin)
             if color_temp_kelvin is not None
-            else self._color_temp if self._is_on else self._default_color_temp
+            else self._color_temp if use_remembered_state else self._default_color_temp
         )
 
         # For RGB lights with hue/saturation
@@ -486,6 +488,7 @@ class NeewerLightDevice:
             self._is_on = True
             self._brightness = new_brightness
             self._color_temp = new_color_temp
+            self._has_remembered_state = True
         return success
 
     async def turn_off(self) -> bool:
@@ -521,6 +524,7 @@ class NeewerLightDevice:
         if success:
             self._brightness = new_brightness
             self._is_on = new_brightness > 0
+            self._has_remembered_state = True
         return success
 
     async def set_color_temp(self, kelvin: int) -> bool:
@@ -540,6 +544,7 @@ class NeewerLightDevice:
                 return False
 
         self._color_temp = new_color_temp
+        self._has_remembered_state = True
         return True
 
     async def set_rgb(self, hue: int, saturation: int, brightness: int | None = None) -> bool:
@@ -563,6 +568,7 @@ class NeewerLightDevice:
             self._saturation = new_saturation
             self._brightness = new_brightness
             self._is_on = True
+            self._has_remembered_state = True
         return success
 
     def set_defaults(self, brightness: int, color_temp_kelvin: int) -> None:

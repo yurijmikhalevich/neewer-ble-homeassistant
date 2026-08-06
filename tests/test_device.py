@@ -73,6 +73,7 @@ def make_device(*, cct_only: bool = False):
     device._color_temp = 3200
     device._hue = 0
     device._saturation = 100
+    device._has_remembered_state = False
     device._default_brightness = 50
     device._default_color_temp = 3200
     device._command_lock = asyncio.Lock()
@@ -182,6 +183,23 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(75, device.brightness)
         self.assertEqual(4400, device.color_temp_kelvin)
+
+    async def test_turn_on_after_turn_off_restores_latest_settings(self) -> None:
+        """A normal power cycle should restore the last successful settings."""
+        device = make_device(cct_only=True)
+        device._send_commands = AsyncMock(return_value=True)
+        device._send_command = AsyncMock(return_value=True)
+
+        await device.turn_on(brightness=75, color_temp_kelvin=4400)
+        await device.turn_off()
+        success = await device.turn_on()
+
+        self.assertTrue(success)
+        self.assertEqual(75, device.brightness)
+        self.assertEqual(4400, device.color_temp_kelvin)
+        commands = device._send_commands.await_args_list[-1].args[0]
+        self.assertEqual(75, commands[0][3])
+        self.assertEqual(44, commands[1][3])
 
 
 class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
