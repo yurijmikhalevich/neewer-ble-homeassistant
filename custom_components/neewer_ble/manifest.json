@@ -1,15 +1,14 @@
 {
   "domain": "neewer_ble",
   "name": "Neewer BLE Lights",
-  "codeowners": ["@darinlarimore"],
+  "codeowners": ["@yurijmikhalevich"],
   "config_flow": true,
   "dependencies": ["bluetooth"],
-  "documentation": "https://github.com/darinlarimore/neewer-ble-homeassistant",
+  "documentation": "https://github.com/yurijmikhalevich/neewer-ble-homeassistant",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/darinlarimore/neewer-ble-homeassistant/issues",
-  "requirements": [],
-  "version": "0.2.1",
+  "issue_tracker": "https://github.com/yurijmikhalevich/neewer-ble-homeassistant/issues",
+  "version": "0.3.0",
   "bluetooth": [
     {
       "local_name": "NEEWER*"
