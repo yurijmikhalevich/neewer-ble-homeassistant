@@ -1,155 +1,79 @@
 # Neewer BLE Lights for Home Assistant
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 
-A Home Assistant custom integration for controlling Neewer LED lights via Bluetooth Low Energy (BLE).
+Control compatible Neewer lights from Home Assistant over Bluetooth Low Energy (BLE).
 
-## Supported Devices
+> This is a cleaned-up fork of [darinlarimore/neewer-ble-homeassistant](https://github.com/darinlarimore/neewer-ble-homeassistant). It adds tested **GL1 Pro** support and includes several reliability and state-handling fixes.
 
-This integration supports Neewer lights that use Bluetooth for control, including:
+## What changed in this fork
 
-### Tested
-- **MS150B** - 130W Bi-Color COB Light
+- Added GL1 Pro detection and its 2900–7000 K color-temperature range.
+- Simplified discovery by using Home Assistant's Bluetooth integration directly.
+- Prevented failed BLE writes from being reported as successful state changes.
+- Preserved brightness and color temperature when adjusting either setting.
+- Restored the latest settings after turning a light off and back on.
+- Dropped stale queued updates when a newer light command supersedes them.
+- Removed unused BLE and translation code and added focused protocol/state tests.
 
-### Should Work (Untested)
-- MS60C - 65W RGB COB Light
-- RGB660 / RGB660 PRO - Panel Lights
-- RGB480 / RGB530 - Panel Lights
-- SL-80 - Bi-Color Panel
-- SNL-660 - Bi-Color Panel
-- GL1 / GL1 Pro - Key Lights
-- CB100C / CB300B - COB Lights
-- RGB1 - Light Wand
-- TL60 RGB - Tube Light
+## Device support
+
+| Device | Status |
+| --- | --- |
+| GL1 Pro | Tested in this fork |
+| MS150B | Reported as tested by the upstream project |
+
+The integration also contains profiles for the following devices, but they have not been verified in this fork:
+
+- GL1 and GL1C
+- MS60C
+- RGB176, RGB480, RGB512, RGB530, RGB530 Pro, RGB660, RGB660 Pro, RGB800, and RGB960
+- SL-80, SNL-480, SNL-530, and SNL-660
+- CB100C and CB300B
+- RGB1 and TL60 RGB
+
+Neewer has used several BLE protocols across its product range, so a listed profile does not guarantee that every hardware revision will work.
 
 ## Features
 
-- **Brightness control** (0-100%)
-- **Color temperature control** (varies by model, typically 2700K-6500K)
-- **RGB color control** (for supported models)
-- **Auto-discovery** via Home Assistant's Bluetooth integration
-- **Manual device entry** for devices not auto-discovered
-
-## Requirements
-
-- Home Assistant 2024.1.0 or newer
-- Bluetooth adapter on your Home Assistant host
-- OR an ESPHome Bluetooth Proxy
+- Power and brightness control
+- Color-temperature control for bi-color lights
+- RGB color control for compatible RGB models
+- Automatic discovery through Home Assistant Bluetooth
+- Manual setup for devices that are not discovered automatically
+- Support for local Bluetooth adapters and ESPHome Bluetooth proxies
 
 ## Installation
 
-### HACS (Recommended)
+### HACS
 
-1. Open HACS in Home Assistant
-2. Click the three dots in the top right corner
-3. Select "Custom repositories"
-4. Add this repository URL: `https://github.com/yurijmikhalevich/neewer-ble-homeassistant`
-5. Select "Integration" as the category
-6. Click "Add"
-7. Search for "Neewer BLE" and install it
-8. Restart Home Assistant
+1. In HACS, add `https://github.com/yurijmikhalevich/neewer-ble-homeassistant` as a custom **Integration** repository.
+2. Install **Neewer BLE**.
+3. Restart Home Assistant.
 
-### Manual Installation
+### Manual
 
-1. Download the `custom_components/neewer_ble` folder from this repository
-2. Copy it to your Home Assistant `config/custom_components/` directory
-3. Restart Home Assistant
+Copy `custom_components/neewer_ble` into your Home Assistant `config/custom_components` directory, then restart Home Assistant.
 
-## Configuration
+## Setup
 
-### Automatic Discovery
+Power on the light and make sure it is not connected to the Neewer app or another Bluetooth client. Home Assistant should discover it automatically.
 
-If your Neewer light is powered on and in range, Home Assistant should automatically discover it. You'll see a notification to configure the new device.
-
-### Manual Setup
-
-1. Go to **Settings** → **Devices & Services**
-2. Click **Add Integration**
-3. Search for "Neewer BLE"
-4. Select your light from the discovered devices, or enter the Bluetooth address manually
-
-## Usage
-
-Once configured, your Neewer light will appear as a light entity in Home Assistant. You can:
-
-- Turn it on/off
-- Adjust brightness
-- Change color temperature (in Kelvin)
-- Set RGB colors (if supported by your model)
-
-### Example Automations
-
-```yaml
-# Turn on light when camera is active
-automation:
-  - alias: "Studio Light On When Recording"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.camera_active
-        to: "on"
-    action:
-      - service: light.turn_on
-        target:
-          entity_id: light.neewer_ms150b
-        data:
-          brightness_pct: 80
-          color_temp_kelvin: 5600
-```
-
-```yaml
-# Dim lights for video call
-script:
-  video_call_lighting:
-    sequence:
-      - service: light.turn_on
-        target:
-          entity_id: light.neewer_ms150b
-        data:
-          brightness_pct: 60
-          color_temp_kelvin: 4500
-```
+If it is not discovered, go to **Settings → Devices & services → Add integration**, select **Neewer BLE**, and enter the Bluetooth address manually.
 
 ## Troubleshooting
 
-### Light Not Discovered
+- Move the light closer to the Bluetooth adapter or proxy.
+- Disconnect the Neewer app; the light may accept only one BLE connection at a time.
+- Power-cycle the light, then reload the integration or restart Home Assistant.
+- If the device still does not respond, [open an issue](https://github.com/yurijmikhalevich/neewer-ble-homeassistant/issues) with the model, advertised Bluetooth name, and relevant Home Assistant logs.
 
-1. Make sure the light is powered on
-2. Ensure Bluetooth is enabled on your Home Assistant host
-3. Try moving the light closer to your Bluetooth adapter
-4. Check that no other device (like the Neewer app) is connected to the light
+## Credits
 
-### Connection Issues
-
-Bluetooth connections can be finicky. Try:
-- Restarting the light
-- Restarting Home Assistant
-- Using an ESPHome Bluetooth Proxy for better range/reliability
-
-### Light Not Responding
-
-Some Neewer lights use different BLE protocols. If your light isn't responding:
-1. Open an issue with your light model
-2. Include the Bluetooth device name (visible in the Neewer app or via a BLE scanner)
-
-## Contributing
-
-Contributions are welcome! If you have a Neewer light that isn't working:
-
-1. Fork this repository
-2. Add your light's model info to `const.py`
-3. Test the integration
-4. Submit a pull request
-
-## Protocol Information
-
-This integration is based on the reverse-engineered Neewer BLE protocol from:
-- [NeewerLite](https://github.com/keefo/NeewerLite) (macOS)
-- [NeewerLite-Python](https://github.com/taburineagle/NeewerLite-Python) (Cross-platform)
+This project builds on the original [Home Assistant integration by Darin Larimore](https://github.com/darinlarimore/neewer-ble-homeassistant) and protocol work from [NeewerLite](https://github.com/keefo/NeewerLite) and [NeewerLite-Python](https://github.com/taburineagle/NeewerLite-Python).
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
-
-## Disclaimer
+Licensed under the [MIT License](LICENSE).
 
 This is an unofficial integration and is not affiliated with or endorsed by Neewer.
