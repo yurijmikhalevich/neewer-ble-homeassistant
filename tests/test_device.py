@@ -127,6 +127,36 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
         commands = device._send_commands.await_args.args[0]
         self.assertEqual(2, len(commands))
 
+    async def test_temperature_change_preserves_current_brightness(self) -> None:
+        """Changing temperature while on must not restore default brightness."""
+        device = make_device(cct_only=True)
+        device._is_on = True
+        device._brightness = 75
+        device._default_brightness = 50
+        device._send_commands = AsyncMock(return_value=True)
+
+        success = await device.turn_on(color_temp_kelvin=4400)
+
+        self.assertTrue(success)
+        self.assertEqual(75, device.brightness)
+        commands = device._send_commands.await_args.args[0]
+        self.assertEqual(75, commands[0][3])
+
+    async def test_brightness_change_preserves_current_temperature(self) -> None:
+        """Changing brightness while on must not restore default temperature."""
+        device = make_device(cct_only=True)
+        device._is_on = True
+        device._color_temp = device._kelvin_to_internal(5600)
+        device._default_color_temp = device._kelvin_to_internal(3200)
+        device._send_commands = AsyncMock(return_value=True)
+
+        success = await device.turn_on(brightness=75)
+
+        self.assertTrue(success)
+        self.assertEqual(5600, device.color_temp_kelvin)
+        commands = device._send_commands.await_args.args[0]
+        self.assertEqual(56, commands[1][3])
+
     async def test_updated_defaults_are_used_for_next_command(self) -> None:
         """Option changes should replace the remembered default state."""
         device = make_device()

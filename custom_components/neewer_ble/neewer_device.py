@@ -445,12 +445,12 @@ class NeewerLightDevice:
         new_brightness = (
             max(0, min(100, brightness))
             if brightness is not None
-            else self._default_brightness
+            else self._brightness if self._is_on else self._default_brightness
         )
         new_color_temp = (
             self._kelvin_to_internal(color_temp_kelvin)
             if color_temp_kelvin is not None
-            else self._default_color_temp
+            else self._color_temp if self._is_on else self._default_color_temp
         )
 
         # For RGB lights with hue/saturation
