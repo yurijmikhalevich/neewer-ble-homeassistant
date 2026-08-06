@@ -35,8 +35,8 @@ STD_CCT_CMD = 0x87     # 135 - CCT mode (brightness, temp, GM)
 INF_CCT_CMD = 0x90     # 144 - CCT mode
 INF_HSI_CMD = 0x8F     # 143 - HSI mode (NOT 0x91!)
 
-# Keep the connection around briefly so bursts of UI commands can reuse it.
-IDLE_DISCONNECT_SECONDS = 3.0
+# Keep the connection open so nearby UI commands can reuse it.
+IDLE_DISCONNECT_SECONDS = 30.0
 
 
 class NeewerLightDevice:

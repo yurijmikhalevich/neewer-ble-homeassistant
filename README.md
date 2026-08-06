@@ -14,7 +14,7 @@ Control compatible Neewer lights from Home Assistant over Bluetooth Low Energy (
 - Preserved brightness and color temperature when adjusting either setting.
 - Restored the latest settings after turning a light off and back on.
 - Dropped stale queued updates when a newer light command supersedes them.
-- Reused BLE connections during command bursts and disconnected after a short idle period.
+- Reused BLE connections during command bursts and disconnected after 30 seconds of inactivity.
 - Removed unused BLE and translation code and added focused protocol/state tests.
 
 ## Device support
