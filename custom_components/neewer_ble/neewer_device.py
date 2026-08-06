@@ -51,6 +51,7 @@ class NeewerLightDevice:
         self._client: BleakClient | None = None
         self._connection_lock = asyncio.Lock()
         self._command_lock = asyncio.Lock()
+        self._command_generation = 0
 
         # Device info
         self._address = ble_device.address
@@ -310,8 +311,18 @@ class NeewerLightDevice:
         return await self._send_commands([command])
 
     async def _send_commands(self, commands: list[list[int]]) -> bool:
-        """Send an atomic sequence of commands to the device."""
+        """Send an atomic sequence, superseding older sequences still waiting."""
+        self._command_generation += 1
+        generation = self._command_generation
+
         async with self._command_lock:
+            if generation != self._command_generation:
+                _LOGGER.debug(
+                    "Skipping superseded command sequence for %s",
+                    self._name,
+                )
+                return True
+
             if not await self.connect():
                 return False
 

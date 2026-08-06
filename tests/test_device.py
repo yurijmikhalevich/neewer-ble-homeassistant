@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 from pathlib import Path
 import sys
@@ -74,6 +75,8 @@ def make_device(*, cct_only: bool = False):
     device._saturation = 100
     device._default_brightness = 50
     device._default_color_temp = 3200
+    device._command_lock = asyncio.Lock()
+    device._command_generation = 0
     return device
 
 
@@ -179,6 +182,43 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(75, device.brightness)
         self.assertEqual(4400, device.color_temp_kelvin)
+
+
+class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
+    """Test coalescing of BLE commands while another write is active."""
+
+    async def test_only_latest_waiting_command_is_sent(self) -> None:
+        """Intermediate commands should be discarded instead of queued."""
+        device = make_device()
+        first_write_started = asyncio.Event()
+        release_first_write = asyncio.Event()
+        writes: list[bytes] = []
+
+        async def write_gatt_char(*args, **kwargs) -> None:
+            command = args[1]
+            writes.append(command)
+            if len(writes) == 1:
+                first_write_started.set()
+                await release_first_write.wait()
+
+        client = types.SimpleNamespace(write_gatt_char=write_gatt_char)
+        device._client = client
+        device.connect = AsyncMock(return_value=True)
+        device.disconnect = AsyncMock()
+
+        active = asyncio.create_task(device._send_command([1]))
+        await first_write_started.wait()
+
+        superseded = asyncio.create_task(device._send_command([2]))
+        await asyncio.sleep(0)
+        latest = asyncio.create_task(device._send_command([3]))
+        await asyncio.sleep(0)
+
+        release_first_write.set()
+        results = await asyncio.gather(active, superseded, latest)
+
+        self.assertEqual([True, True, True], results)
+        self.assertEqual([bytes([1]), bytes([3])], writes)
 
 
 if __name__ == "__main__":
