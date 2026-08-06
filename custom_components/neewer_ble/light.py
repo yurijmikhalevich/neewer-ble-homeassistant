@@ -11,10 +11,9 @@ from homeassistant.components.light import (
     ATTR_HS_COLOR,
     ColorMode,
     LightEntity,
-    LightEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_ADDRESS, CONF_NAME
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -150,11 +149,3 @@ class NeewerBLELight(LightEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Handle removal from Home Assistant."""
         await self._device.disconnect()
-
-    async def async_update(self) -> None:
-        """Fetch new state data for this light.
-
-        This polls the device via BLE to get the actual power state.
-        """
-        _LOGGER.debug("Polling state for %s", self._device.name)
-        await self._device.async_update()

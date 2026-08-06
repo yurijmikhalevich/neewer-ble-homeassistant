@@ -6,21 +6,15 @@ import asyncio
 import logging
 import platform
 import subprocess
-from typing import Any
 
-from bleak import BleakClient, BleakScanner
+from bleak import BleakClient
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection, BleakClientWithServiceCache
 
 from .const import (
-    NEEWER_SERVICE_UUID,
     NEEWER_WRITE_CHARACTERISTIC_UUID,
-    NEEWER_NOTIFY_CHARACTERISTIC_UUID,
-    CMD_GET_POWER_STATUS,
-    CMD_GET_CHANNEL_STATUS,
     MAX_CONNECTION_RETRIES,
-    CONNECTION_RETRY_DELAY,
     detect_model_info,
     kelvin_to_protocol_temp,
 )
@@ -32,14 +26,12 @@ _LOGGER = logging.getLogger(__name__)
 # Infinity protocol: [0x78, CMD, LEN, MAC(6), ...params, checksum]
 
 # Standard protocol command bytes
-STD_POWER_CMD = 0x81   # 129 - Power on/off
 STD_BRI_CMD = 0x82     # 130 - Brightness only (for old CCT lights)
 STD_TEMP_CMD = 0x83    # 131 - Color temperature only (for old CCT lights)
 STD_HSI_CMD = 0x86     # 134 - HSI mode (hue, sat, brightness)
 STD_CCT_CMD = 0x87     # 135 - CCT mode (brightness, temp, GM)
 
 # Infinity protocol command bytes
-INF_POWER_CMD = 0x8D   # 141 - Power on/off
 INF_CCT_CMD = 0x90     # 144 - CCT mode
 INF_HSI_CMD = 0x8F     # 143 - HSI mode (NOT 0x91!)
 
@@ -79,11 +71,6 @@ class NeewerLightDevice:
         self._hue = 0
         self._saturation = 100
         self._connected = False
-
-        # For status polling via notifications
-        self._notify_data: bytes | None = None
-        self._notify_event = asyncio.Event()
-        self._last_poll_success = False
 
     def _detect_model(self) -> dict:
         """Detect model info from device name.
@@ -399,24 +386,6 @@ class NeewerLightDevice:
 
         return self._add_checksum(cmd)
 
-    def _build_power_command(self, on: bool) -> list[int]:
-        """Build a power on/off command.
-
-        From NeewerLite-Python:
-        - Standard: [120, 129, 1, 1/2] + checksum (1=on, 2=off)
-        - Infinity: [120, 141, 8, MAC(6), 129, 1/0] + checksum (1=on, 0=off)
-        """
-        if self.uses_infinity_protocol:
-            # Infinity: [0x78, 0x8D, 0x08, MAC(6), 0x81, on/off] + checksum
-            cmd = [0x78, INF_POWER_CMD, 0x08]
-            cmd.extend(self._get_mac_bytes())
-            cmd.extend([STD_POWER_CMD, 1 if on else 0])
-        else:
-            # Standard: [0x78, 0x81, 0x01, on/off] + checksum (1=on, 2=off)
-            cmd = [0x78, STD_POWER_CMD, 0x01, 1 if on else 2]
-
-        return self._add_checksum(cmd)
-
     def _build_brightness_only_command(self, brightness: int) -> list[int]:
         """Build a brightness-only command for old CCT lights.
 
@@ -562,158 +531,6 @@ class NeewerLightDevice:
         cmd = self._build_hsi_command(self._hue, self._saturation, self._brightness)
         return await self._send_command(cmd)
 
-    def _notify_callback(self, sender: int, data: bytearray) -> None:
-        """Handle notification data from the device.
-
-        Per NeewerLite-Python, response format:
-        - First byte (data[0]) is the response type
-        - Type 1 (0x01): Channel/mode status - data[3] contains current channel
-        - Type 2 (0x02): Power status - data[3]=1 ON, data[3]=2 STANDBY
-        """
-        _LOGGER.debug("Notification from %s: %s", self._name, [hex(b) for b in data])
-        self._notify_data = bytes(data)
-        self._notify_event.set()
-
-    async def _send_command_with_response(
-        self, command: list[int], timeout: float = 2.0
-    ) -> bytes | None:
-        """Send a command and wait for notification response.
-
-        Args:
-            command: The command bytes to send
-            timeout: How long to wait for response
-
-        Returns:
-            The notification response data, or None if failed/timeout
-        """
-        if not await self.connect():
-            return None
-
-        try:
-            # Clear any previous notification data
-            self._notify_data = None
-            self._notify_event.clear()
-
-            # Start notifications
-            await self._client.start_notify(
-                NEEWER_NOTIFY_CHARACTERISTIC_UUID, self._notify_callback
-            )
-
-            # Send the command
-            _LOGGER.debug(
-                "Sending query to %s: %s", self._name, [hex(b) for b in command]
-            )
-            await self._client.write_gatt_char(
-                NEEWER_WRITE_CHARACTERISTIC_UUID,
-                bytes(command),
-                response=False,
-            )
-
-            # Wait for notification response
-            try:
-                await asyncio.wait_for(self._notify_event.wait(), timeout=timeout)
-                return self._notify_data
-            except asyncio.TimeoutError:
-                _LOGGER.debug("Timeout waiting for response from %s", self._name)
-                return None
-            finally:
-                # Stop notifications
-                try:
-                    await self._client.stop_notify(NEEWER_NOTIFY_CHARACTERISTIC_UUID)
-                except Exception:
-                    pass
-
-        except BleakError as err:
-            _LOGGER.debug("Error querying %s: %s", self._name, err)
-            self._connected = False
-            return None
-        finally:
-            await self.disconnect()
-
-    async def async_get_power_status(self) -> bool | None:
-        """Query the device power status.
-
-        Response format: [0x78, type, len, data..., checksum]
-        - Type 0x02 = power status
-        - Data byte: 1=ON, 2=STANDBY
-
-        Returns:
-            True if ON, False if STANDBY/OFF, None if query failed
-        """
-        response = await self._send_command_with_response(CMD_GET_POWER_STATUS)
-        if response is None or len(response) < 4:
-            _LOGGER.debug("Failed to get power status from %s", self._name)
-            return None
-
-        # Response: [0x78, type, len, data, checksum]
-        # response[1] is the type, response[3] is the power state
-        if response[0] == 0x78 and response[1] == 0x02:  # Power status response
-            power_state = response[3]
-            is_on = power_state == 1
-            _LOGGER.debug(
-                "Power status for %s: %s (raw: %d)", self._name,
-                "ON" if is_on else "STANDBY", power_state
-            )
-            return is_on
-
-        _LOGGER.debug(
-            "Unexpected response type from %s: %s", self._name, [hex(b) for b in response]
-        )
-        return None
-
-    async def async_get_channel_status(self) -> dict | None:
-        """Query the device channel/mode status.
-
-        Response format: [0x78, type, len, data..., checksum]
-        - Type 0x01 = channel/mode status
-
-        Returns:
-            Dict with channel info, or None if query failed
-        """
-        response = await self._send_command_with_response(CMD_GET_CHANNEL_STATUS)
-        if response is None or len(response) < 4:
-            _LOGGER.debug("Failed to get channel status from %s", self._name)
-            return None
-
-        # Response: [0x78, type, len, data..., checksum]
-        if response[0] == 0x78 and response[1] == 0x01:
-            channel = response[3] if len(response) > 3 else 0
-            _LOGGER.debug("Channel status for %s: channel=%d", self._name, channel)
-            return {"channel": channel, "raw": list(response)}
-
-        _LOGGER.debug(
-            "Unexpected response type from %s: %s", self._name, [hex(b) for b in response]
-        )
-        return None
-
-    async def async_update(self) -> bool:
-        """Poll the device for current state.
-
-        Returns:
-            True if update was successful, False otherwise
-        """
-        try:
-            power_status = await self.async_get_power_status()
-            if power_status is not None:
-                self._is_on = power_status
-                self._last_poll_success = True
-                _LOGGER.debug(
-                    "Updated state for %s: is_on=%s", self._name, self._is_on
-                )
-                return True
-            else:
-                self._last_poll_success = False
-                return False
-        except Exception as err:
-            _LOGGER.debug("Error polling %s: %s", self._name, err)
-            self._last_poll_success = False
-            return False
-
-    @property
-    def last_poll_success(self) -> bool:
-        """Return True if the last poll was successful."""
-        return self._last_poll_success
-
     def set_defaults(self, brightness: int, color_temp_kelvin: int) -> None:
         """Update default values (called when options change)."""
         self._default_brightness = brightness
@@ -724,31 +541,3 @@ class NeewerLightDevice:
             brightness,
             color_temp_kelvin,
         )
-
-
-def _is_neewer_device(name: str) -> bool:
-    """Check if a device name indicates a Neewer device."""
-    if not name:
-        return False
-    name_upper = name.upper()
-    return "NEEWER" in name_upper or name_upper.startswith("NW-")
-
-
-async def discover_neewer_lights(timeout: float = 10.0) -> list[BLEDevice]:
-    """Discover Neewer BLE lights."""
-    _LOGGER.debug("Scanning for Neewer lights...")
-
-    devices = []
-
-    def detection_callback(device: BLEDevice, advertisement_data):
-        if _is_neewer_device(device.name):
-            _LOGGER.debug("Found Neewer device: %s (%s)", device.name, device.address)
-            devices.append(device)
-    
-    scanner = BleakScanner(detection_callback=detection_callback)
-    await scanner.start()
-    await asyncio.sleep(timeout)
-    await scanner.stop()
-    
-    _LOGGER.info("Found %d Neewer device(s)", len(devices))
-    return devices
