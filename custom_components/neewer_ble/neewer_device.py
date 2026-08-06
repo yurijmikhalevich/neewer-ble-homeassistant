@@ -19,9 +19,10 @@ from .const import (
     NEEWER_NOTIFY_CHARACTERISTIC_UUID,
     CMD_GET_POWER_STATUS,
     CMD_GET_CHANNEL_STATUS,
-    SUPPORTED_MODELS,
     MAX_CONNECTION_RETRIES,
     CONNECTION_RETRY_DELAY,
+    detect_model_info,
+    kelvin_to_protocol_temp,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -94,18 +95,11 @@ class NeewerLightDevice:
 
         cct_only lights use separate 0x82 (brightness) and 0x83 (temp) commands.
         """
-        name = self._name.upper()
-
-        # Remove common prefixes for matching
-        name_clean = name.replace("NEEWER-", "").replace("NEEWER", "").replace("-", "").replace(" ", "")
-
-        # Check for model code in name
-        for code, info in SUPPORTED_MODELS.items():
-            code_clean = code.upper().replace("-", "").replace(" ", "")
-            if code_clean in name_clean or name_clean in code_clean:
-                _LOGGER.debug("Detected model: %s (light_type=%d, cct_only=%s)",
-                              info["name"], info.get("light_type", 0), info.get("cct_only", False))
-                return info
+        info = detect_model_info(self._name)
+        if info is not None:
+            _LOGGER.debug("Detected model: %s (light_type=%d, cct_only=%s)",
+                          info["name"], info.get("light_type", 0), info.get("cct_only", False))
+            return info
 
         # Default to generic standard protocol light
         _LOGGER.debug("Unknown model, using defaults for: %s", self._name)
@@ -361,8 +355,7 @@ class NeewerLightDevice:
             brightness: 0-100
             color_temp: 0-100 (internal scale, maps to kelvin range)
         """
-        # Convert 0-100 internal scale to 32-56 protocol temp value
-        temp_protocol = int(32 + (color_temp / 100) * 24)
+        temp_protocol = kelvin_to_protocol_temp(self._internal_to_kelvin(color_temp))
         gm_value = 50  # Neutral green-magenta tint
 
         if self.light_type == 1:
@@ -441,13 +434,12 @@ class NeewerLightDevice:
 
         From NeewerLite-Python:
         - [120, 131, 1, temp] + checksum
-          where temp is 32-56 (for 3200K-5600K)
+          where temp is the color temperature in hundreds of Kelvin
 
         Args:
             color_temp: 0-100 (internal scale, maps to kelvin range)
         """
-        # Convert 0-100 internal scale to 32-56 protocol temp value
-        temp_protocol = int(32 + (color_temp / 100) * 24)
+        temp_protocol = kelvin_to_protocol_temp(self._internal_to_kelvin(color_temp))
         cmd = [0x78, STD_TEMP_CMD, 0x01, temp_protocol]
         return self._add_checksum(cmd)
 

@@ -47,8 +47,12 @@ SUPPORTED_MODELS = {
     "SNL530": {"name": "SNL-530", "rgb": False, "cct_range": (3200, 5600), "cct_only": True, "light_type": 0},
     "SNL480": {"name": "SNL-480", "rgb": False, "cct_range": (3200, 5600), "cct_only": True, "light_type": 0},
 
-    # GL Series (Key lights) - Infinity protocol
-    "20220001": {"name": "GL1", "rgb": False, "cct_range": (2900, 7000), "cct_only": False, "light_type": 1},
+    # GL Series (Key lights)
+    # Match the more specific names first because model detection uses aliases.
+    "GL1PRO": {"name": "GL1 Pro", "rgb": False, "cct_range": (2900, 7000), "cct_only": True, "light_type": 0},
+    "GL1C": {"name": "GL1C", "rgb": True, "cct_range": (2900, 7000), "cct_only": False, "light_type": 1},
+    "20220001": {"name": "GL1", "rgb": False, "cct_range": (2900, 7000), "cct_only": True, "light_type": 0},
+    "GL1": {"name": "GL1", "rgb": False, "cct_range": (2900, 7000), "cct_only": True, "light_type": 0},
 
     # CB Series - Infinity protocol
     "20220051": {"name": "CB100C", "rgb": True, "cct_range": (2700, 6500), "cct_only": False, "light_type": 1},
@@ -86,3 +90,29 @@ CONNECTION_RETRY_DELAY = 1.0
 
 # Platforms
 PLATFORMS = ["light"]
+
+
+def normalize_model_name(name: str) -> str:
+    """Normalize an advertised BLE name for model matching."""
+    return (
+        name.upper()
+        .replace("NEEWER-", "")
+        .replace("NEEWER", "")
+        .replace("-", "")
+        .replace(" ", "")
+    )
+
+
+def detect_model_info(name: str) -> dict | None:
+    """Return model information matching an advertised BLE name."""
+    normalized_name = normalize_model_name(name)
+    for alias, info in SUPPORTED_MODELS.items():
+        normalized_alias = normalize_model_name(alias)
+        if normalized_alias in normalized_name or normalized_name in normalized_alias:
+            return info
+    return None
+
+
+def kelvin_to_protocol_temp(kelvin: int) -> int:
+    """Convert Kelvin to Neewer's hundreds-of-Kelvin protocol value."""
+    return max(0, min(255, round(kelvin / 100)))
