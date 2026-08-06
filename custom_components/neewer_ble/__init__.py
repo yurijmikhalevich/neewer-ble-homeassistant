@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from bleak.backends.device import BLEDevice
-
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, Platform
@@ -37,21 +35,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ble_device = async_ble_device_from_address(hass, address.upper(), connectable=True)
 
     if ble_device is None:
-        _LOGGER.warning(
-            "Device %s not found via HA Bluetooth, creating placeholder with name '%s'",
-            address,
-            name,
+        raise ConfigEntryNotReady(
+            f"Device {address} is not currently available through Home Assistant Bluetooth"
         )
-        # Create a minimal BLE device object for connection attempts
-        # The actual connection will happen when commands are sent
-        ble_device = BLEDevice(
-            address=address,
-            name=name,
-            details={},
-            rssi=-100,
-        )
-    else:
-        _LOGGER.info("Found BLE device: %s (%s)", ble_device.name, ble_device.address)
+
+    _LOGGER.info("Found BLE device: %s (%s)", ble_device.name, ble_device.address)
 
     # Get options with defaults
     default_brightness = entry.options.get(CONF_DEFAULT_BRIGHTNESS, DEFAULT_BRIGHTNESS)

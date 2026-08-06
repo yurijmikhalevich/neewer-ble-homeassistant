@@ -68,9 +68,6 @@ DEFAULT_COLOR_TEMP = 3200
 CONF_DEFAULT_BRIGHTNESS = "default_brightness"
 CONF_DEFAULT_COLOR_TEMP = "default_color_temp"
 
-# Scan timeout
-BLE_SCAN_TIMEOUT = 10
-
 # Connection retry setting
 MAX_CONNECTION_RETRIES = 3
 

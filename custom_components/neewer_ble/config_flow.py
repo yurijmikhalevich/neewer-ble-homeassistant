@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
 import voluptuous as vol
-from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
 
 from homeassistant import config_entries
@@ -20,7 +18,6 @@ from homeassistant.data_entry_flow import FlowResult
 
 from .const import (
     DOMAIN,
-    BLE_SCAN_TIMEOUT,
     DEFAULT_BRIGHTNESS,
     DEFAULT_COLOR_TEMP,
     CONF_DEFAULT_BRIGHTNESS,
@@ -126,7 +123,7 @@ class NeewerBLEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "device_not_found"
 
         # Scan for devices
-        await self._async_discover_devices()
+        self._discover_devices()
 
         # Build the selection schema - always include manual option
         device_options = {
@@ -182,28 +179,15 @@ class NeewerBLEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _async_discover_devices(self) -> None:
-        """Discover Neewer BLE devices."""
-        self._discovered_devices = {}
-
-        # First check already discovered bluetooth devices in HA
-        try:
-            for discovery_info in async_discovered_service_info(self.hass, connectable=True):
-                if self._is_neewer_device(discovery_info.name):
-                    self._discovered_devices[discovery_info.address] = discovery_info.device
-        except Exception as err:
-            _LOGGER.debug("Error checking HA bluetooth discoveries: %s", err)
-
-        # If no devices found via HA, do a direct scan
-        if not self._discovered_devices:
-            _LOGGER.debug("No devices from HA, performing direct BLE scan...")
-            try:
-                devices = await BleakScanner.discover(timeout=BLE_SCAN_TIMEOUT)
-                for device in devices:
-                    if self._is_neewer_device(device.name):
-                        self._discovered_devices[device.address] = device
-            except Exception as err:
-                _LOGGER.error("BLE scan failed: %s", err)
+    def _discover_devices(self) -> None:
+        """Collect Neewer devices discovered by Home Assistant Bluetooth."""
+        self._discovered_devices = {
+            discovery_info.address: discovery_info.device
+            for discovery_info in async_discovered_service_info(
+                self.hass, connectable=True
+            )
+            if self._is_neewer_device(discovery_info.name)
+        }
 
         _LOGGER.debug("Discovered %d Neewer device(s)", len(self._discovered_devices))
 
