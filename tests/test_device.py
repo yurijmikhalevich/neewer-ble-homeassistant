@@ -69,11 +69,11 @@ def make_device(*, cct_only: bool = False):
     device._name = "Test Light"
     device._is_on = False
     device._brightness = 50
-    device._color_temp = 0
+    device._color_temp = 3200
     device._hue = 0
     device._saturation = 100
     device._default_brightness = 50
-    device._default_color_temp = 0
+    device._default_color_temp = 3200
     return device
 
 
@@ -146,8 +146,8 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
         """Changing brightness while on must not restore default temperature."""
         device = make_device(cct_only=True)
         device._is_on = True
-        device._color_temp = device._kelvin_to_internal(5600)
-        device._default_color_temp = device._kelvin_to_internal(3200)
+        device._color_temp = 5600
+        device._default_color_temp = 3200
         device._send_commands = AsyncMock(return_value=True)
 
         success = await device.turn_on(brightness=75)
@@ -156,6 +156,18 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(5600, device.color_temp_kelvin)
         commands = device._send_commands.await_args.args[0]
         self.assertEqual(56, commands[1][3])
+
+    async def test_temperature_is_rounded_to_hardware_resolution(self) -> None:
+        """Temperature requests should resolve to 100 K increments."""
+        device = make_device(cct_only=True)
+        device._send_commands = AsyncMock(return_value=True)
+
+        success = await device.turn_on(color_temp_kelvin=4451)
+
+        self.assertTrue(success)
+        self.assertEqual(4500, device.color_temp_kelvin)
+        commands = device._send_commands.await_args.args[0]
+        self.assertEqual(45, commands[1][3])
 
     async def test_updated_defaults_are_used_for_next_command(self) -> None:
         """Option changes should replace the remembered default state."""

@@ -63,7 +63,7 @@ class NeewerLightDevice:
 
         # Defaults used for turn-on commands without explicit values
         self._default_brightness = max(0, min(100, default_brightness))
-        self._default_color_temp = self._kelvin_to_internal(default_color_temp)
+        self._default_color_temp = self._normalize_color_temp(default_color_temp)
 
         # State - initialize to defaults
         self._is_on = False
@@ -152,9 +152,7 @@ class NeewerLightDevice:
     @property
     def color_temp_kelvin(self) -> int:
         """Return color temperature in Kelvin."""
-        min_k, max_k = self.color_temp_range
-        # Convert internal 0-100 scale to Kelvin
-        return int(min_k + (self._color_temp / 100) * (max_k - min_k))
+        return self._color_temp
 
     @property
     def hue(self) -> int:
@@ -341,7 +339,7 @@ class NeewerLightDevice:
             finally:
                 await self.disconnect()
 
-    def _build_cct_command(self, brightness: int, color_temp: int) -> list[int]:
+    def _build_cct_command(self, brightness: int, color_temp_kelvin: int) -> list[int]:
         """Build a CCT (brightness + color temperature) command.
 
         From NeewerLite-Python, based on light_type:
@@ -351,9 +349,9 @@ class NeewerLightDevice:
 
         Args:
             brightness: 0-100
-            color_temp: 0-100 (internal scale, maps to kelvin range)
+            color_temp_kelvin: Color temperature in Kelvin
         """
-        temp_protocol = kelvin_to_protocol_temp(self._internal_to_kelvin(color_temp))
+        temp_protocol = kelvin_to_protocol_temp(color_temp_kelvin)
         gm_value = 50  # Neutral green-magenta tint
 
         if self.light_type == 1:
@@ -409,7 +407,7 @@ class NeewerLightDevice:
         cmd = [0x78, STD_BRI_CMD, 0x01, brightness]
         return self._add_checksum(cmd)
 
-    def _build_temp_only_command(self, color_temp: int) -> list[int]:
+    def _build_temp_only_command(self, color_temp_kelvin: int) -> list[int]:
         """Build a color temperature-only command for old CCT lights.
 
         From NeewerLite-Python:
@@ -417,22 +415,17 @@ class NeewerLightDevice:
           where temp is the color temperature in hundreds of Kelvin
 
         Args:
-            color_temp: 0-100 (internal scale, maps to kelvin range)
+            color_temp_kelvin: Color temperature in Kelvin
         """
-        temp_protocol = kelvin_to_protocol_temp(self._internal_to_kelvin(color_temp))
+        temp_protocol = kelvin_to_protocol_temp(color_temp_kelvin)
         cmd = [0x78, STD_TEMP_CMD, 0x01, temp_protocol]
         return self._add_checksum(cmd)
 
-    def _kelvin_to_internal(self, kelvin: int) -> int:
-        """Convert Kelvin to internal 0-100 scale."""
+    def _normalize_color_temp(self, kelvin: int) -> int:
+        """Clamp Kelvin to the device range and its 100 K resolution."""
         min_k, max_k = self.color_temp_range
-        kelvin = max(min_k, min(max_k, kelvin))
-        return int(((kelvin - min_k) / (max_k - min_k)) * 100)
-
-    def _internal_to_kelvin(self, internal: int) -> int:
-        """Convert internal 0-100 scale to Kelvin."""
-        min_k, max_k = self.color_temp_range
-        return int(min_k + (internal / 100) * (max_k - min_k))
+        rounded_kelvin = ((kelvin + 50) // 100) * 100
+        return max(min_k, min(max_k, rounded_kelvin))
 
     async def turn_on(
         self,
@@ -448,7 +441,7 @@ class NeewerLightDevice:
             else self._brightness if self._is_on else self._default_brightness
         )
         new_color_temp = (
-            self._kelvin_to_internal(color_temp_kelvin)
+            self._normalize_color_temp(color_temp_kelvin)
             if color_temp_kelvin is not None
             else self._color_temp if self._is_on else self._default_color_temp
         )
@@ -521,7 +514,7 @@ class NeewerLightDevice:
 
     async def set_color_temp(self, kelvin: int) -> bool:
         """Set color temperature in Kelvin."""
-        new_color_temp = self._kelvin_to_internal(kelvin)
+        new_color_temp = self._normalize_color_temp(kelvin)
 
         if self._is_on:
             if self.is_cct_only:
@@ -564,7 +557,7 @@ class NeewerLightDevice:
     def set_defaults(self, brightness: int, color_temp_kelvin: int) -> None:
         """Update default values (called when options change)."""
         self._default_brightness = max(0, min(100, brightness))
-        self._default_color_temp = self._kelvin_to_internal(color_temp_kelvin)
+        self._default_color_temp = self._normalize_color_temp(color_temp_kelvin)
         _LOGGER.debug(
             "Updated defaults for %s: brightness=%d, color_temp=%dK",
             self._name,
