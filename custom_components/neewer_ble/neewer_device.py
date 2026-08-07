@@ -30,8 +30,10 @@ STD_BRI_CMD = 0x82     # 130 - Brightness only (for old CCT lights)
 STD_TEMP_CMD = 0x83    # 131 - Color temperature only (for old CCT lights)
 STD_HSI_CMD = 0x86     # 134 - HSI mode (hue, sat, brightness)
 STD_CCT_CMD = 0x87     # 135 - CCT mode (brightness, temp, GM)
+STD_POWER_CMD = 0x81   # 129 - Power on/standby
 
 # Infinity protocol command bytes
+INF_POWER_CMD = 0x8D   # 141 - Power command
 INF_CCT_CMD = 0x90     # 144 - CCT mode
 INF_HSI_CMD = 0x8F     # 143 - HSI mode (NOT 0x91!)
 
@@ -424,6 +426,22 @@ class NeewerLightDevice:
 
         return self._add_checksum(cmd)
 
+    def _build_power_command(self, turn_on: bool) -> list[int]:
+        """Build a hardware power command.
+
+        Standard and Infinity-hybrid devices use 1 for on and 2 for standby.
+        Full Infinity devices wrap the command with the device MAC and use 1
+        for on and 0 for standby.
+        """
+        if self.uses_infinity_protocol:
+            cmd = [0x78, INF_POWER_CMD, 0x08]
+            cmd.extend(self._get_mac_bytes())
+            cmd.extend([STD_POWER_CMD, 0x01 if turn_on else 0x00])
+        else:
+            cmd = [0x78, STD_POWER_CMD, 0x01, 0x01 if turn_on else 0x02]
+
+        return self._add_checksum(cmd)
+
     def _build_hsi_command(self, hue: int, saturation: int, intensity: int) -> list[int]:
         """Build an HSI (hue, saturation, intensity) command for RGB lights.
 
@@ -503,6 +521,10 @@ class NeewerLightDevice:
             else self._color_temp if use_remembered_state else self._default_color_temp
         )
 
+        commands: list[list[int]] = []
+        if not self._is_on:
+            commands.append(self._build_power_command(True))
+
         # For RGB lights with hue/saturation
         if self.supports_rgb and hue is not None:
             new_hue = max(0, min(360, hue))
@@ -511,22 +533,24 @@ class NeewerLightDevice:
                 if saturation is not None
                 else self._saturation
             )
-            command = self._build_hsi_command(
-                new_hue, new_saturation, new_brightness
+            commands.append(
+                self._build_hsi_command(new_hue, new_saturation, new_brightness)
             )
-            success = await self._send_command(command)
+            success = await self._send_commands(commands)
             if success:
                 self._hue = new_hue
                 self._saturation = new_saturation
         elif self.is_cct_only:
-            commands = [
-                self._build_brightness_only_command(new_brightness),
-                self._build_temp_only_command(new_color_temp),
-            ]
+            commands.extend(
+                [
+                    self._build_brightness_only_command(new_brightness),
+                    self._build_temp_only_command(new_color_temp),
+                ]
+            )
             success = await self._send_commands(commands)
         else:
-            command = self._build_cct_command(new_brightness, new_color_temp)
-            success = await self._send_command(command)
+            commands.append(self._build_cct_command(new_brightness, new_color_temp))
+            success = await self._send_commands(commands)
 
         if success:
             self._is_on = True
@@ -536,19 +560,8 @@ class NeewerLightDevice:
         return success
 
     async def turn_off(self) -> bool:
-        """Turn off the light by setting brightness to 0.
-
-        Using brightness=0 instead of power off command because the power
-        command puts some lights into deep sleep with Bluetooth disabled.
-        """
-        if self.is_cct_only:
-            # Old CCT-only lights use separate brightness command
-            cmd = self._build_brightness_only_command(0)
-        else:
-            # Standard/Infinity lights use CCT command with brightness=0
-            cmd = self._build_cct_command(0, self._color_temp)
-
-        success = await self._send_command(cmd)
+        """Put the light into its hardware standby state."""
+        success = await self._send_command(self._build_power_command(False))
         if success:
             self._is_on = False
         return success
@@ -605,8 +618,13 @@ class NeewerLightDevice:
             else self._brightness
         )
 
-        cmd = self._build_hsi_command(new_hue, new_saturation, new_brightness)
-        success = await self._send_command(cmd)
+        commands: list[list[int]] = []
+        if not self._is_on:
+            commands.append(self._build_power_command(True))
+        commands.append(
+            self._build_hsi_command(new_hue, new_saturation, new_brightness)
+        )
+        success = await self._send_commands(commands)
         if success:
             self._hue = new_hue
             self._saturation = new_saturation
