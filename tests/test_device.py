@@ -267,6 +267,36 @@ class PowerCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(75, commands[1][3])
         self.assertEqual(44, commands[2][3])
 
+    async def test_restored_settings_are_used_after_integration_reload(self) -> None:
+        """Restored HA state should replace defaults for the next turn-on."""
+        device = make_device(cct_only=True)
+        device._send_commands = AsyncMock(return_value=True)
+
+        device.restore_state(
+            is_on=False,
+            brightness=37,
+            color_temp_kelvin=4400,
+        )
+        success = await device.turn_on()
+
+        self.assertTrue(success)
+        self.assertEqual(37, device.brightness)
+        self.assertEqual(4400, device.color_temp_kelvin)
+        commands = device._send_commands.await_args.args[0]
+        self.assertEqual(37, commands[0][3])
+        self.assertEqual(44, commands[1][3])
+
+    def test_zero_brightness_does_not_replace_last_nonzero_default(self) -> None:
+        """An old soft-off state should not restore zero as the on level."""
+        device = make_device()
+        device._default_brightness = 50
+        device._brightness = 50
+
+        device.restore_state(is_on=False, brightness=0)
+
+        self.assertEqual(50, device.brightness)
+        self.assertFalse(device._has_remembered_state)
+
 
 class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
     """Test coalescing of BLE commands while another write is active."""

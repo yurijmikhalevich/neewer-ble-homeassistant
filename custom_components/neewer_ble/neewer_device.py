@@ -643,3 +643,33 @@ class NeewerLightDevice:
             brightness,
             color_temp_kelvin,
         )
+
+    def restore_state(
+        self,
+        *,
+        is_on: bool,
+        brightness: int | None = None,
+        color_temp_kelvin: int | None = None,
+        hue: int | None = None,
+        saturation: int | None = None,
+    ) -> None:
+        """Restore the last Home Assistant state without sending BLE commands."""
+        has_remembered_state = False
+
+        # A zero brightness represents an old soft-off state, not a useful
+        # level to recall the next time the light is turned on.
+        if brightness is not None and brightness > 0:
+            self._brightness = max(1, min(100, brightness))
+            has_remembered_state = True
+        if color_temp_kelvin is not None:
+            self._color_temp = self._normalize_color_temp(color_temp_kelvin)
+            has_remembered_state = True
+        if hue is not None:
+            self._hue = max(0, min(360, hue))
+            has_remembered_state = True
+        if saturation is not None:
+            self._saturation = max(0, min(100, saturation))
+            has_remembered_state = True
+
+        self._is_on = is_on
+        self._has_remembered_state = has_remembered_state
