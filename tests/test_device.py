@@ -57,7 +57,7 @@ DEVICE_MODULE = load_module(
 NeewerLightDevice = DEVICE_MODULE.NeewerLightDevice
 
 
-def make_device(*, cct_only: bool = False):
+def make_device(*, cct_only: bool = False, light_type: int = 0):
     """Create a device instance without a BLE backend."""
     device = object.__new__(NeewerLightDevice)
     device._model_info = {
@@ -65,9 +65,11 @@ def make_device(*, cct_only: bool = False):
         "rgb": False,
         "cct_range": (3200, 5600),
         "cct_only": cct_only,
-        "light_type": 0,
+        "light_type": light_type,
     }
     device._name = "Test Light"
+    device._address = "AA:BB:CC:DD:EE:FF"
+    device._hw_mac_address = None
     device._is_on = False
     device._brightness = 50
     device._color_temp = 3200
@@ -91,7 +93,7 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_turn_on_preserves_state(self) -> None:
         """A failed BLE write must not publish the requested state."""
         device = make_device()
-        device._send_command = AsyncMock(return_value=False)
+        device._send_commands = AsyncMock(return_value=False)
 
         success = await device.turn_on(brightness=80, color_temp_kelvin=5600)
 
@@ -103,7 +105,7 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
     async def test_successful_turn_on_commits_state(self) -> None:
         """A successful BLE write should publish the requested state."""
         device = make_device()
-        device._send_command = AsyncMock(return_value=True)
+        device._send_commands = AsyncMock(return_value=True)
 
         success = await device.turn_on(brightness=80, color_temp_kelvin=5600)
 
@@ -133,7 +135,8 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(success)
         device._send_commands.assert_awaited_once()
         commands = device._send_commands.await_args.args[0]
-        self.assertEqual(2, len(commands))
+        self.assertEqual(3, len(commands))
+        self.assertEqual([120, 129, 1, 1, 251], commands[0])
 
     async def test_temperature_change_preserves_current_brightness(self) -> None:
         """Changing temperature while on must not restore default brightness."""
@@ -175,12 +178,12 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(success)
         self.assertEqual(4500, device.color_temp_kelvin)
         commands = device._send_commands.await_args.args[0]
-        self.assertEqual(45, commands[1][3])
+        self.assertEqual(45, commands[2][3])
 
     async def test_updated_defaults_are_used_for_next_command(self) -> None:
         """Option changes should replace the remembered default state."""
         device = make_device()
-        device._send_command = AsyncMock(return_value=True)
+        device._send_commands = AsyncMock(return_value=True)
 
         device.set_defaults(75, 4400)
         await device.turn_on()
@@ -202,8 +205,67 @@ class DeviceStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(75, device.brightness)
         self.assertEqual(4400, device.color_temp_kelvin)
         commands = device._send_commands.await_args_list[-1].args[0]
-        self.assertEqual(75, commands[0][3])
-        self.assertEqual(44, commands[1][3])
+        self.assertEqual(75, commands[1][3])
+        self.assertEqual(44, commands[2][3])
+
+
+class PowerCommandTests(unittest.IsolatedAsyncioTestCase):
+    """Test native Neewer power command construction and use."""
+
+    def test_standard_power_commands(self) -> None:
+        """Standard devices should use the native 0x81 command."""
+        device = make_device()
+
+        self.assertEqual(
+            [120, 129, 1, 1, 251], device._build_power_command(True)
+        )
+        self.assertEqual(
+            [120, 129, 1, 2, 252], device._build_power_command(False)
+        )
+
+    def test_infinity_power_commands(self) -> None:
+        """Infinity devices should use the MAC-wrapped 0x8D command."""
+        device = make_device(light_type=1)
+
+        with patch.object(DEVICE_MODULE.platform, "system", return_value="Linux"):
+            self.assertEqual(
+                [120, 141, 8, 170, 187, 204, 221, 238, 255, 129, 1, 138],
+                device._build_power_command(True),
+            )
+            self.assertEqual(
+                [120, 141, 8, 170, 187, 204, 221, 238, 255, 129, 0, 137],
+                device._build_power_command(False),
+            )
+
+    async def test_turn_off_uses_power_command_and_preserves_brightness(self) -> None:
+        """Turning off should enter standby without replacing brightness."""
+        device = make_device(cct_only=True)
+        device._is_on = True
+        device._brightness = 75
+        device._send_command = AsyncMock(return_value=True)
+
+        success = await device.turn_off()
+
+        self.assertTrue(success)
+        self.assertFalse(device.is_on)
+        self.assertEqual(75, device.brightness)
+        device._send_command.assert_awaited_once_with([120, 129, 1, 2, 252])
+
+    async def test_turn_on_sends_power_before_light_settings(self) -> None:
+        """A light in standby should receive power before its settings."""
+        device = make_device(cct_only=True)
+        device._has_remembered_state = True
+        device._brightness = 75
+        device._color_temp = 4400
+        device._send_commands = AsyncMock(return_value=True)
+
+        success = await device.turn_on()
+
+        self.assertTrue(success)
+        commands = device._send_commands.await_args.args[0]
+        self.assertEqual([120, 129, 1, 1, 251], commands[0])
+        self.assertEqual(75, commands[1][3])
+        self.assertEqual(44, commands[2][3])
 
 
 class CommandQueueTests(unittest.IsolatedAsyncioTestCase):
