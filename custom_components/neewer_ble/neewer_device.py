@@ -429,14 +429,13 @@ class NeewerLightDevice:
     def _build_power_command(self, turn_on: bool) -> list[int]:
         """Build a hardware power command.
 
-        Standard and Infinity-hybrid devices use 1 for on and 2 for standby.
-        Full Infinity devices wrap the command with the device MAC and use 1
-        for on and 0 for standby.
+        All devices use 1 for on and 2 for standby; full Infinity devices wrap
+        the command with the device MAC.
         """
         if self.uses_infinity_protocol:
             cmd = [0x78, INF_POWER_CMD, 0x08]
             cmd.extend(self._get_mac_bytes())
-            cmd.extend([STD_POWER_CMD, 0x01 if turn_on else 0x00])
+            cmd.extend([STD_POWER_CMD, 0x01 if turn_on else 0x02])
         else:
             cmd = [0x78, STD_POWER_CMD, 0x01, 0x01 if turn_on else 0x02]
 

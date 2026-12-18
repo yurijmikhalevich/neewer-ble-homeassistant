@@ -233,7 +233,7 @@ class PowerCommandTests(unittest.IsolatedAsyncioTestCase):
                 device._build_power_command(True),
             )
             self.assertEqual(
-                [120, 141, 8, 170, 187, 204, 221, 238, 255, 129, 0, 137],
+                [120, 141, 8, 170, 187, 204, 221, 238, 255, 129, 2, 139],
                 device._build_power_command(False),
             )
 
